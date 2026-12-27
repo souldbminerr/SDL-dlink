@@ -41,7 +41,7 @@
 #define SWITCH_DEKO3D_CMD_SIZE  (256 * 1024)
 #define SWITCH_DEKO3D_DESC_SIZE 0x4000
 #define SWITCH_DEKO3D_MAX_TEX  256
-#define SWITCH_DEKO3D_VTX_RING (4 * 1024 * 1024)
+#define SWITCH_DEKO3D_VTX_RING (2 * 1024 * 1024)
 
 typedef struct
 {
@@ -64,6 +64,7 @@ typedef struct
     int w, h;
     uint32_t pitch;
     bool rgbadirect;
+    int bpp; // 1 for alpha8 textures, 4 otherwise
     void *shadow;
     SDL_Rect lockrect;
 } SWITCH_DEKO3D_TextureData;
@@ -519,9 +520,13 @@ static void UploadRows(SWITCH_DEKO3D_RenderData *data, SWITCH_DEKO3D_TextureData
 {
     const uint8_t *src = (const uint8_t *)pixels;
     uint8_t *dst = (uint8_t *)data->dk.dkMemBlockGetCpuAddr(tex->mem);
-    dst += (size_t)rect->y * tex->pitch + (size_t)rect->x * 4;
+    dst += (size_t)rect->y * tex->pitch + (size_t)rect->x * (size_t)tex->bpp;
     for (int y = 0; y < rect->h; y++) {
-        ConvertRowRGBA(dst, src, rect->w, format);
+        if (tex->bpp == 1) {
+            SDL_memcpy(dst, src, (size_t)rect->w);
+        } else {
+            ConvertRowRGBA(dst, src, rect->w, format);
+        }
         src += pitch;
         dst += tex->pitch;
     }
@@ -537,7 +542,7 @@ static bool SWITCH_DEKO3D_CreateTexture(SDL_Renderer *renderer, SDL_Texture *tex
     uint32_t sz, al;
     DkImageView view;
     bool direct;
-    (void)create_props;
+    bool alpha8 = SDL_GetBooleanProperty(create_props, "SDL.texture.create.deko3d.alpha8", false);
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET) {
         return SDL_Unsupported(); // no render targets yet
@@ -551,12 +556,20 @@ static bool SWITCH_DEKO3D_CreateTexture(SDL_Renderer *renderer, SDL_Texture *tex
         return false;
     }
     tex->slot = -1;
+    if (alpha8 && (!direct || texture->access != SDL_TEXTUREACCESS_STATIC)) {
+        alpha8 = false;
+    }
+    tex->bpp = alpha8 ? 1 : 4;
 
     dkImageLayoutMakerDefaults(&lm, data->device);
     lm.flags = DkImageFlags_PitchLinear;
-    lm.format = DkImageFormat_RGBA8_Unorm;
+    lm.format = alpha8 ? DkImageFormat_R8_Unorm : DkImageFormat_RGBA8_Unorm;
     lm.dimensions[0] = (uint32_t)texture->w;
     lm.dimensions[1] = (uint32_t)texture->h;
+    if (alpha8) {
+        lm.pitchStride = ((uint32_t)texture->w + DK_IMAGE_LINEAR_STRIDE_ALIGNMENT - 1) &
+                         ~(uint32_t)(DK_IMAGE_LINEAR_STRIDE_ALIGNMENT - 1);
+    }
     data->dk.dkImageLayoutInitialize(&lay, &lm);
     sz = data->dk.dkImageLayoutGetSize(&lay);
     al = data->dk.dkImageLayoutGetAlignment(&lay);
@@ -591,8 +604,17 @@ static bool SWITCH_DEKO3D_CreateTexture(SDL_Renderer *renderer, SDL_Texture *tex
         return SDL_OutOfMemory();
     }
     dkImageViewDefaults(&view, &tex->img);
+    if (alpha8) {
+        view.swizzle[0] = DkImageSwizzle_One;
+        view.swizzle[1] = DkImageSwizzle_One;
+        view.swizzle[2] = DkImageSwizzle_One;
+        view.swizzle[3] = DkImageSwizzle_Red;
+    }
     WriteImageDesc(data, tex->slot, &view);
     texture->internal = tex;
+    if (alpha8) {
+        SDL_SetBooleanProperty(SDL_GetTextureProperties(texture), "SDL.texture.deko3d.alpha8", true);
+    }
     return true;
 }
 
@@ -622,7 +644,7 @@ static bool SWITCH_DEKO3D_LockTexture(SDL_Renderer *renderer, SDL_Texture *textu
     tex->lockrect = *rect;
     if (tex->rgbadirect) {
         uint8_t *base = (uint8_t *)data->dk.dkMemBlockGetCpuAddr(tex->mem);
-        *pixels = base + (size_t)rect->y * tex->pitch + (size_t)rect->x * 4;
+        *pixels = base + (size_t)rect->y * tex->pitch + (size_t)rect->x * (size_t)tex->bpp;
         *pitch = (int)tex->pitch;
     } else {
         *pixels = (uint8_t *)tex->shadow + ((size_t)rect->y * (size_t)tex->w + (size_t)rect->x) * 4;

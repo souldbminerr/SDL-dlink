@@ -194,7 +194,9 @@ bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)
     return true;
 #elif SDL_PLATFORM_SWITCH
     Result res;
-    if (priority == SDL_THREAD_PRIORITY_HIGH) {
+    if (priority == SDL_THREAD_PRIORITY_TIME_CRITICAL) {
+        res = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x27);
+    } else if (priority == SDL_THREAD_PRIORITY_HIGH) {
         res = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B);
     } else {
         // 0x3B = preemptive threading

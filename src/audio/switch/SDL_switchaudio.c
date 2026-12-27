@@ -123,48 +123,30 @@ static bool SWITCHAUDIO_OpenDevice(SDL_AudioDevice *device)
     return true;
 }
 
-static bool SWITCHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buflen)
+static int SWITCHAUDIO_FindFreeBuffer(SDL_AudioDevice *device)
 {
-    int current = -1;
     for (int i = 0; i < 2; i++) {
         if (device->hidden->buffer[i].state == AudioDriverWaveBufState_Free || device->hidden->buffer[i].state == AudioDriverWaveBufState_Done) {
-            current = i;
-            break;
+            return i;
         }
     }
+    return -1;
+}
+
+static bool SWITCHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buflen)
+{
+    const int current = SWITCHAUDIO_FindFreeBuffer(device);
 
     /* paranoia */
     SDL_assert(buffer == device->hidden->buffer_tmp);
     SDL_assert(buflen == device->buffer_size);
 
     if (current >= 0) {
-        Uint8 *ptr = (Uint8 *)(device->hidden->pool + (current * device->buffer_size));
+        Uint8 *ptr = (Uint8 *)device->hidden->pool + (current * device->buffer_size);
         memcpy(ptr, device->hidden->buffer_tmp, device->buffer_size);
         armDCacheFlush(ptr, device->buffer_size);
         audrvVoiceAddWaveBuf(&device->hidden->driver, 0, &device->hidden->buffer[current]);
-    } else if (!audrvVoiceIsPlaying(&device->hidden->driver, 0)) {
-        audrvVoiceStart(&device->hidden->driver, 0);
-    }
-
-    audrvUpdate(&device->hidden->driver);
-
-    if (current >= 0) {
-        while (device->hidden->buffer[current].state != AudioDriverWaveBufState_Playing) {
-            audrvUpdate(&device->hidden->driver);
-            audrenWaitFrame();
-        }
-    } else {
-        current = -1;
-        for (int i = 0; i < 2; i++) {
-            if (device->hidden->buffer[i].state == AudioDriverWaveBufState_Playing) {
-                current = i;
-                break;
-            }
-        }
-        while (device->hidden->buffer[current].state == AudioDriverWaveBufState_Playing) {
-            audrvUpdate(&device->hidden->driver);
-            audrenWaitFrame();
-        }
+        audrvUpdate(&device->hidden->driver);
     }
 
     return true;
@@ -172,6 +154,13 @@ static bool SWITCHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer,
 
 static bool SWITCHAUDIO_WaitDevice(SDL_AudioDevice *device)
 {
+    while (SWITCHAUDIO_FindFreeBuffer(device) < 0 && !SDL_GetAtomicInt(&device->shutdown)) {
+        audrenWaitFrame();
+        if (R_FAILED(audrvUpdate(&device->hidden->driver))) {
+            svcSleepThread(5000000); /* one renderer frame */
+        }
+    }
+
     return true;
 }
 
